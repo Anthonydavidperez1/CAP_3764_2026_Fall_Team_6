@@ -97,6 +97,18 @@ Regression checks for quick-mode result protection and model path routing:
 python -m unittest discover -s tests -v
 ```
 
+## Deployment (coming in Submission 3)
+
+Run both from the repo root, each in its own terminal with `amazon-reviews` active:
+
+```bash
+uvicorn app.api:app
+streamlit run app/streamlit_app.py
+```
+
+Full setup, endpoints, screenshots and retraining steps come with the deployment PRs.
+
+
 ## Integrated notebook
 
 ```bash
