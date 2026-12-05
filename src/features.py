@@ -15,12 +15,15 @@ import argparse
 import json
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 from sklearn.compose import ColumnTransformer
 from sklearn.impute import SimpleImputer
 from sklearn.model_selection import train_test_split
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import OneHotEncoder, StandardScaler, TargetEncoder
+
+from src.clean import clean_price
 
 ROOT = Path(__file__).resolve().parents[1]
 CLEAN_PATH = ROOT / "data" / "processed" / "products_clean.parquet"
@@ -38,6 +41,16 @@ BINARY = ["has_price", "price_is_from"]
 CATEGORICAL = ["category", "main_category"]
 HIGH_CARDINALITY = ["store"]  # ~200k labels; target-encoded with internal cross-fitting
 FEATURES = NUMERIC + BINARY + CATEGORICAL + HIGH_CARDINALITY
+
+# Deployment input: one product listing in plain fields a user can type.
+CATEGORIES = ["All_Beauty", "Industrial_and_Scientific",
+              "Musical_Instruments", "Toys_and_Games"]
+LISTING_COLUMNS = ["title", "store", "category", "main_category", "price",
+                   "price_is_from", "rating_number", "n_features",
+                   "n_description", "n_categories", "n_details"]
+LISTING_OPTIONAL = {"main_category": "Unknown", "price": np.nan, "price_is_from": False}
+COUNT_COLUMNS = ["n_features", "n_description", "n_categories", "n_details"]
+TRUE_TEXT = {"true", "1", "yes", "y", "t"}
 
 CLEAN_COLUMNS = [ID, TARGET, "rating_number", "log_price", "log_rating_number",
                  "n_features", "n_description", "has_price", "price_is_from",
@@ -77,6 +90,66 @@ def build_features(clean: pd.DataFrame, min_ratings: int = MIN_RATINGS) -> pd.Da
     for col in CATEGORICAL + HIGH_CARDINALITY:
         df[col] = df[col].astype("string").fillna("Unknown")
     return df[[ID] + FEATURES + [TARGET]].reset_index(drop=True)
+
+
+def _text_or_unknown(s: pd.Series) -> pd.Series:
+    """Strip text; blank or missing -> 'Unknown' (same rule as src.clean)."""
+    s = s.astype("string").str.strip()
+    return s.mask(s == "").fillna("Unknown")
+
+
+def _flag(s: pd.Series) -> pd.Series:
+    """True/False, 1/0, 'yes'/'no' or blank (= False) -> 0/1."""
+    return s.astype("string").str.strip().str.lower().isin(TRUE_TEXT).astype("int8")
+
+
+def listing_to_features(listings: pd.DataFrame) -> pd.DataFrame:
+    """Turn raw listing fields into the model's FEATURES columns, in order.
+
+    Input: one row per listing with LISTING_COLUMNS (main_category, price and
+    price_is_from are optional). Applies the same transformations as training
+    (src.clean + build_features): clean_price() for log_price, log1p for
+    rating_number, has_price from price, title length, 'Unknown' for blank
+    store/main_category. Used by the API and batch predictions so training and
+    serving can't drift apart. Keeps the input row order and index.
+
+    Raises ValueError, naming the problem rows, for missing columns, a
+    category outside CATEGORIES, or rating_number below MIN_RATINGS (the
+    model was only trained on products with at least 5 ratings).
+    """
+    df = listings.copy()
+    missing = [c for c in LISTING_COLUMNS if c not in df and c not in LISTING_OPTIONAL]
+    if missing:
+        raise ValueError(f"missing required columns: {missing}")
+    for col, default in LISTING_OPTIONAL.items():
+        if col not in df:
+            df[col] = default
+
+    category = df["category"].astype("string").str.strip()
+    bad = ~category.isin(CATEGORIES)
+    if bad.any():
+        raise ValueError(f"category must be one of {CATEGORIES}; "
+                         f"bad rows: {list(df.index[bad])}")
+
+    rating_number = pd.to_numeric(df["rating_number"], errors="coerce")
+    bad = ~(rating_number >= MIN_RATINGS)  # NaN counts as bad
+    if bad.any():
+        raise ValueError(f"rating_number must be a number >= {MIN_RATINGS}; "
+                         f"bad rows: {list(df.index[bad])}")
+
+    price = clean_price(df["price"])  # handles '$24.99', 'from 9.99', blank, <= 0
+    out = pd.DataFrame(index=df.index)
+    out["log_price"] = price["log_price"]
+    out["log_rating_number"] = np.log1p(rating_number).astype("float64")
+    for col in COUNT_COLUMNS:
+        out[col] = pd.to_numeric(df[col], errors="coerce").fillna(0).clip(lower=0).astype("int64")
+    out["title_len"] = df["title"].astype("string").str.len().fillna(0).astype("int64")
+    out["has_price"] = price["price_num"].notna().astype("int8")
+    out["price_is_from"] = (_flag(df["price_is_from"]) | price["price_is_from"]).astype("int8")
+    out["category"] = category
+    out["main_category"] = _text_or_unknown(df["main_category"])
+    out["store"] = _text_or_unknown(df["store"])
+    return out[FEATURES]
 
 
 def split_data(model_df: pd.DataFrame, test_size: float = TEST_SIZE,
