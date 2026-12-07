@@ -1,0 +1,32 @@
+{
+  "model_version": "hgb-2026-12",
+  "model": "HistGradientBoostingRegressor (tuned), inside Pipeline with preprocessor",
+  "settings": {
+    "learning_rate": 0.1,
+    "max_iter": 400,
+    "max_leaf_nodes": 31,
+    "min_samples_leaf": 100,
+    "l2_regularization": 0.0
+  },
+  "features": [
+    "log_price",
+    "log_rating_number",
+    "n_features",
+    "n_description",
+    "title_len",
+    "n_categories",
+    "n_details",
+    "has_price",
+    "price_is_from",
+    "category",
+    "main_category",
+    "store"
+  ],
+  "training_rows": 940325,
+  "test_rmse": 0.4368,
+  "test_mae": 0.3207,
+  "test_r2": 0.2642,
+  "sklearn_version": "1.7.2",
+  "saved_on": "2026-12-07",
+  "random_state": 42
+}

@@ -3,6 +3,7 @@
     python -m src.models                      # P3-b: 5-fold CV on a 200,000-row training sample
     python -m src.models --cv-sample 0        # P3-b: 5-fold CV on the full training set (slow)
     python -m src.models --final              # P3-c: tune, evaluate ONCE on test, save tables
+    python -m src.models --save               # P3-a: fit final model on full training set, save it
 
 Uses Person 2's split and preprocessor from src.features (load_split,
 make_preprocessor). Every model is wrapped in Pipeline(prep -> model), so the
@@ -14,11 +15,15 @@ The test set is used in exactly one place, evaluate_on_test(), after tuning.
 from __future__ import annotations
 
 import argparse
+import json
 import time
+from datetime import date
 from pathlib import Path
 
 import numpy as np
+import joblib
 import pandas as pd
+import sklearn
 from sklearn.base import clone
 from sklearn.dummy import DummyRegressor
 from sklearn.ensemble import HistGradientBoostingRegressor, RandomForestRegressor
@@ -28,13 +33,17 @@ from sklearn.metrics import mean_absolute_error, r2_score, root_mean_squared_err
 from sklearn.model_selection import KFold, RandomizedSearchCV, cross_validate
 from sklearn.pipeline import Pipeline
 
-from src.features import SEED, load_split, make_preprocessor
+from src.features import FEATURES, SEED, load_split, make_preprocessor
 
 ROOT = Path(__file__).resolve().parents[1]
 TABLES_DIR = ROOT / "reports" / "tables"
 CV_SAMPLE = 200_000  # rows of the training set used for CV and tuning (laptop-friendly)
 TUNE_ITER = 12       # random settings tried by RandomizedSearchCV
 IMPORTANCE_SAMPLE = 20_000  # test rows used for permutation importance
+MODEL_DIR = ROOT / "models"
+MODEL_PATH = MODEL_DIR / "rating_model.joblib"
+MODEL_CARD_PATH = MODEL_DIR / "model_card.json"
+MODEL_VERSION = "hgb-2026-12"
 
 # Settings searched for HistGradientBoosting (the best model in 5-fold CV)
 HGB_PARAM_GRID = {
@@ -272,13 +281,70 @@ def run_final(random_state: int = SEED) -> dict[str, Path]:
     return paths
 
 
+def save_final_model(random_state: int = SEED) -> Path:
+    """Fit the tuned HistGradientBoosting pipeline on the FULL training set and
+    save it with joblib, plus models/model_card.json.
+
+    Settings come from the top row of reports/tables/tuning_results.csv (best CV
+    RMSE). Test metrics come from reports/tables/test_results.csv, so the card
+    matches the report exactly.
+    """
+    tuning = pd.read_csv(TABLES_DIR / "tuning_results.csv")
+    best_row = tuning.iloc[0]
+    settings = {"learning_rate": float(best_row["learning_rate"]),
+                "max_iter": int(best_row["max_iter"]),
+                "max_leaf_nodes": int(best_row["max_leaf_nodes"]),
+                "min_samples_leaf": int(best_row["min_samples_leaf"]),
+                "l2_regularization": float(best_row["l2_regularization"])}
+
+    X_train, _, y_train, _ = load_split()
+    pipe = get_models(random_state)["HistGradientBoosting"].set_params(
+        **{f"model__{k}": v for k, v in settings.items()})
+    print(f"save: fitting on {len(X_train):,} training rows with {settings}", flush=True)
+    pipe.fit(X_train, y_train)
+
+    test = pd.read_csv(TABLES_DIR / "test_results.csv")
+    row = test[(test["model"] == "HistGradientBoosting (tuned)")
+               & (test["split"] == "test")].iloc[0]
+
+    MODEL_DIR.mkdir(parents=True, exist_ok=True)
+    joblib.dump(pipe, MODEL_PATH)
+    card = {"model_version": MODEL_VERSION,
+            "model": "HistGradientBoostingRegressor (tuned), inside Pipeline with preprocessor",
+            "settings": settings,
+            "features": FEATURES,
+            "training_rows": int(len(X_train)),
+            "test_rmse": float(row["rmse"]),
+            "test_mae": float(row["mae"]),
+            "test_r2": float(row["r2"]),
+            "sklearn_version": sklearn.__version__,
+            "saved_on": date.today().isoformat(),
+            "random_state": random_state}
+    MODEL_CARD_PATH.write_text(json.dumps(card, indent=2), encoding="utf-8")
+    print(f"save: wrote {MODEL_PATH} ({MODEL_PATH.stat().st_size / 1e6:.2f} MB)", flush=True)
+    print(f"save: wrote {MODEL_CARD_PATH}", flush=True)
+    return MODEL_PATH
+
+
+def load_model():
+    """Load the saved final model (a fitted Pipeline). Clear error if it is missing."""
+    if not MODEL_PATH.exists():
+        raise FileNotFoundError(
+            f"{MODEL_PATH} not found. Run: python -m src.models --save first")
+    return joblib.load(MODEL_PATH)
+
+
 def main(argv: list[str] | None = None):
     parser = argparse.ArgumentParser(description="P3 models: CV (default) or --final.")
     parser.add_argument("--cv-sample", type=int, default=CV_SAMPLE,
                         help="training rows used for CV; 0 = full training set")
     parser.add_argument("--final", action="store_true",
                         help="tune the best model, evaluate once on test, save tables")
+    parser.add_argument("--save", action="store_true",
+                        help="fit the final model on the full training set and save it to models/")
     args = parser.parse_args(argv)
+    if args.save:
+        return save_final_model()
     if args.final:
         return run_final()
 

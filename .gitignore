@@ -5,4 +5,6 @@ _setup_logs/
 .venv/
 .env
 *.pyc
-models/
+models/*
+!models/rating_model.joblib
+!models/model_card.json
