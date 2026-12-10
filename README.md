@@ -86,28 +86,79 @@ python -m src.collect
 python -m src.collect --counts
 ```
 
-Downloads are cached. Data and trained models are never committed. The raw
+Downloads are cached. Data is never committed; the one committed model file is
+the 4.4 MB deployment model in `models/` (see Deployment). The raw
 streaming collector uses bounded memory; cleaning is also batched, while feature
 engineering/model fitting need RAM for the modeling table. Allow several GB of
 disk space: the source shards total about 1.69 GB and the raw table about 1.15 GB.
 
-Regression checks for quick-mode result protection and model path routing:
+Tests (pipeline safety checks and the deployed API):
 
 ```bash
-python -m unittest discover -s tests -v
+pytest -v
 ```
 
-## Deployment (coming in Submission 3)
+## Deployment
 
-Run both from the repo root, each in its own terminal with `amazon-reviews` active:
+The final model is served by a **FastAPI** service and used through a
+**Streamlit** app, with single and batch predictions. The trained model
+(`models/rating_model.joblib`, 4.4 MB) is committed, so both run straight from a
+fresh clone after the Setup steps above. No data download is needed.
+
+Open two **Anaconda Prompt** windows in the repository root, run
+`conda activate amazon-reviews` in each, then start the API first:
 
 ```bash
 uvicorn app.api:app
+```
+
+and the app second:
+
+```bash
 streamlit run app/streamlit_app.py
 ```
 
-Full setup, endpoints, screenshots and retraining steps come with the deployment PRs.
+- API docs and a "Try it out" page: http://127.0.0.1:8000/docs
+- Streamlit app: http://localhost:8501 (pages: prediction, *Model insights*)
+- Port 8000 busy? Run `uvicorn app.api:app --port 8001`, and in the Streamlit
+  window run `set API_URL=http://127.0.0.1:8001` before starting the app.
 
+| Method | Endpoint | Input | Output |
+|---|---|---|---|
+| GET | `/health` | none | status, model version, test RMSE / MAE / R² |
+| POST | `/predict` | one listing (JSON) | `{"predicted_rating": 4.15, "model_version": "hgb-2026-12"}` |
+| POST | `/predict/batch` | list of listings (JSON) | one prediction per listing, same order |
+| POST | `/predict/batch-csv` | CSV upload | the same CSV with a `predicted_rating` column |
+
+A listing has `title`, `store`, `category` (one of `All_Beauty`,
+`Industrial_and_Scientific`, `Musical_Instruments`, `Toys_and_Games`),
+`rating_number` (at least 5), `n_features`, `n_description`, `n_categories`,
+`n_details`, and optional `main_category`, `price` and `price_is_from`.
+[`app/sample_products.csv`](app/sample_products.csv) holds 20 example listings
+and is the batch template. Predictions are clipped to 1–5 and rounded to two
+decimals. Invalid input returns a 422 with a readable message.
+
+The API builds features with `src.features.listing_to_features()`, the same
+transformations used in training, and loads the model once at startup with
+`src.models.load_model()`. The Streamlit app only calls the API over HTTP.
+
+![FastAPI docs page](reports/figures/deployment/api_docs.png)
+
+![Streamlit single prediction](reports/figures/deployment/streamlit_app.png)
+
+**Retraining the deployed model** (needs the full data from Reproduce):
+
+```bash
+python -m src.models --save          # refit tuned settings on the full training split
+python -m src.pipeline --save-model  # or: full lifecycle, then refit and save as a final step
+```
+
+Both write `models/rating_model.joblib` and `models/model_card.json` (settings,
+features, training rows, test metrics, scikit-learn version). The
+[model card](reports/model_card.md) covers intended use, metrics, where the model
+works and where it does not, and its assumptions and biases. The model suits
+listed products with at least 5 ratings, not brand-new listings; typical error
+is about ±0.44 stars.
 
 ## Integrated notebook
 
@@ -159,6 +210,14 @@ src/
   models.py                       # P3: CV, tuning and evaluation
   viz.py                          # P4: EDA and model charts
   pipeline.py                     # P1: integrated lifecycle, safe quick mode
+app/
+  api.py                          # P1: FastAPI service (single + batch predictions)
+  streamlit_app.py                # P2: Streamlit app (single form + CSV upload)
+  pages/2_Model_insights.py       # P4: model insights page
+  sample_products.csv             # P2: 20-listing batch template
+tests/
+  test_pipeline.py                # P1: pipeline safety checks
+  test_api.py                     # P1: API tests (FastAPI TestClient)
 notebooks/
   00_main_project.ipynb            # P1: integrated story
   01_collection_p1.ipynb           # P1: collection checks
@@ -169,12 +228,13 @@ notebooks/
   06_modeling_p3.ipynb             # P3: validation, tuning and findings
 reports/
   tables/                         # committed evaluation tables
-  figures/                        # committed report charts
+  figures/                        # committed report charts (deployment/ = app screenshots)
+  model_card.md                   # P3: model card
   risks_limitations_p2.md          # P2: limitations draft
   executive_summary.md            # P4: final report, added separately
 .github/pull_request_template.md  # meaningful review descriptions
 data/                             # ignored raw data and generated outputs
-models/                           # ignored trained-model artifacts
+models/                           # committed deployment model + model_card.json only
 ```
 
 ## Source and scope

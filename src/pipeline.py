@@ -223,5 +223,23 @@ def main(argv: list[str] | None = None) -> dict:
             "features": model_data, "models": model_results}
 
 
+def run_save_model(model_data: dict[str, Path]) -> Path:
+    """Optional final step (--save-model): refit the published tuned settings on
+    this run's full training split with P3's save_final_model() and write the
+    model file the FastAPI service loads."""
+    with _model_paths(model_data["train"].parent, ROOT / "reports" / "tables") as models:
+        path = models.save_final_model()
+    print(f"save-model: {path.relative_to(ROOT)} written for deployment", flush=True)
+    return path
+
+
 if __name__ == "__main__":
-    main()
+    import sys
+    save_model = "--save-model" in sys.argv
+    if save_model:
+        sys.argv.remove("--save-model")
+        if "--quick" in sys.argv:
+            sys.exit("--save-model needs the full training split; run it without --quick")
+    result = main()
+    if save_model:
+        run_save_model(result["features"])
